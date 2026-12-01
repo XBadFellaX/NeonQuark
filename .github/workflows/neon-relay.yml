@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Upstream tag to mirror (default: latest stable)"
+        description: "Upstream tag to mirror (default: latest stable and beta)"
         required: false
         default: ""
       dry_run:
@@ -24,6 +24,10 @@ concurrency:
 jobs:
   dry-run:
     name: Prepare and validate APKs
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ${{ inputs.tag != '' && fromJSON('["stable"]') || fromJSON('["stable", "beta"]') }}
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.dry_run == true
     runs-on: ubuntu-latest
@@ -51,9 +55,10 @@ jobs:
       - name: Prepare APKs without publishing
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          CHANNEL: ${{ matrix.channel }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          args=(--output "$RUNNER_TEMP/neon-relay-out")
+          args=(--channel "$CHANNEL" --output "$RUNNER_TEMP/neon-relay-out")
           if [ -n "$INPUT_TAG" ]; then
             args+=(--tag "$INPUT_TAG")
           fi
@@ -61,6 +66,11 @@ jobs:
           python NeonRelay/relay.py "${args[@]}"
   publish:
     name: Publish mirrored APKs
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        channel: ${{ inputs.tag != '' && fromJSON('["stable"]') || fromJSON('["stable", "beta"]') }}
     if: >-
       (github.event_name == 'schedule' || inputs.dry_run == false)
       && github.repository == 'XBadFellaX/NeonQuark'
@@ -90,9 +100,10 @@ jobs:
       - name: Prepare and publish APKs
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          CHANNEL: ${{ matrix.channel }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          args=(--output "$RUNNER_TEMP/neon-relay-out")
+          args=(--channel "$CHANNEL" --output "$RUNNER_TEMP/neon-relay-out")
           if [ -n "$INPUT_TAG" ]; then
             args+=(--tag "$INPUT_TAG")
           fi

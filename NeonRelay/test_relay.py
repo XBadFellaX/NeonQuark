@@ -194,6 +194,10 @@ class TestTagValidation(unittest.TestCase):
         self.assertEqual(relay.normalize_version_tag("0.0.0"), "0.0.0")
         self.assertEqual(relay.normalize_version_tag("10.20.30"), "10.20.30")
 
+    def test_accepts_numbered_betas(self):
+        for tag in ("3.0.0-beta.3", "v3.0.0-beta.3"):
+            self.assertEqual(relay.normalize_version_tag(tag), "3.0.0-beta.3")
+
     def test_rejects_unsafe_or_non_stable_tags(self):
         bad = [
             "",
@@ -201,6 +205,8 @@ class TestTagValidation(unittest.TestCase):
             "2.25.0.1",
             "2.25.0-rc.1",
             "v2.25.0-beta",
+            "3.0.0-beta.01",
+            "3.0.0-beta.3/evil",
             "latest",
             "02.25.0",
             " 2.25.0",
@@ -761,12 +767,35 @@ class TestPrepare(unittest.TestCase):
         staged = make_relay(env["http"]).prepare("v2.25.0", self.output())
         self.assertEqual(staged.version, "2.25.0")
         self.assertEqual(staged.tag, "plezy-v2.25.0")
-    def test_prepare_rejects_drafts_and_prereleases(self):
-        for kwargs in ({"draft": True}, {"prerelease": True}):
+    def test_prepare_rejects_drafts_and_unflagged_betas(self):
+        for kwargs in ({"draft": True}, {"version": "3.0.0-beta.3"}):
             with self.subTest(kwargs=kwargs):
                 env = build_env(**kwargs)
                 with self.assertRaises(relay.UpstreamError):
-                    make_relay(env["http"]).prepare(VERSION, self.output("x"))
+                    make_relay(env["http"]).prepare(kwargs.get("version", VERSION), self.output("x"))
+
+    def test_prepare_selects_latest_published_beta(self):
+        env = build_env(version="3.0.0-beta.3", prerelease=True)
+        payload = env["payload"]
+        releases = [dict(payload, tag_name="3.0.0-beta.4", draft=True),
+                    dict(payload, tag_name="3.0.0", prerelease=False), payload]
+        env["opener"].add(
+            f"{relay.UPSTREAM_API}/repos/{relay.UPSTREAM_REPO}/releases?per_page=100",
+            json.dumps(releases).encode("utf-8"),
+        )
+        staged = make_relay(env["http"]).prepare(None, self.output(), channel="beta")
+        self.assertEqual(staged.tag, "plezy-v3.0.0-beta.3")
+        self.assertTrue(staged.prerelease)
+        self.assertTrue(staged.provenance["upstream"]["prerelease"])
+
+    def test_beta_selection_fails_without_a_published_beta(self):
+        env = build_env()
+        env["opener"].add(
+            f"{relay.UPSTREAM_API}/repos/{relay.UPSTREAM_REPO}/releases?per_page=100",
+            json.dumps([env["payload"]]).encode("utf-8"),
+        )
+        with self.assertRaisesRegex(relay.UpstreamError, "no published beta"):
+            make_relay(env["http"]).prepare(None, self.output(), channel="beta")
 
     def test_prepare_rejects_mismatched_version(self):
         env = build_env()
@@ -898,6 +927,7 @@ class FakeGh:
             "tag_name": release["tag_name"],
             "name": release["name"],
             "draft": release["draft"],
+            "prerelease": release["prerelease"],
             "target_commitish": release["target_commitish"],
             "html_url": release["html_url"],
             "assets": [self._asset_json(asset) for asset in release["assets"]],
@@ -918,6 +948,7 @@ class FakeGh:
             "tag_name": staged.tag,
             "name": staged.title,
             "draft": draft,
+            "prerelease": staged.prerelease,
             "target_commitish": target,
             "html_url": (
                 f"https://github.com/{self.repo}/releases/tag/{staged.tag}"
@@ -976,6 +1007,7 @@ class FakeGh:
                 "tag_name": tag,
                 "name": self._option(args, "--title"),
                 "draft": "--draft" in args,
+                "prerelease": "--prerelease" in args,
                 "target_commitish": self._option(args, "--target"),
                 "html_url": (
                     f"https://github.com/{self.repo}/releases/tag/{tag}"
@@ -1078,6 +1110,34 @@ class TestPublish(unittest.TestCase):
         self.assertEqual(result.outcome, "noop")
         self.assertEqual(self.mutations(), [])
         self.assertEqual(len(self.gh.releases), 1)
+
+    def test_beta_publishes_as_prerelease_and_reruns_as_noop(self):
+        self.env = build_env(version="3.0.0-beta.3", prerelease=True)
+        self.staged = make_relay(self.env["http"]).prepare(
+            "3.0.0-beta.3", self.root / "beta"
+        )
+        result = self.publish()
+        self.assertEqual(result.outcome, "published")
+        self.assertTrue(self.gh.releases[0]["prerelease"])
+        self.assertIn("--prerelease", self.mutations()[0])
+        self.assertEqual(self.publish().outcome, "noop")
+
+    def test_refuses_destination_with_wrong_prerelease_status(self):
+        release = self.gh.seed(self.staged)
+        release["prerelease"] = True
+        with self.assertRaises(relay.ConflictError):
+            self.publish()
+        self.assertEqual(self.mutations(), [])
+
+    def test_aborts_when_upstream_prerelease_status_changes(self):
+        payload = dict(self.env["payload"], prerelease=True)
+        self.env["opener"].add(
+            f"{relay.UPSTREAM_API}/repos/{relay.UPSTREAM_REPO}/releases/tags/{VERSION}",
+            json.dumps(payload).encode("utf-8"),
+        )
+        with self.assertRaisesRegex(relay.UpstreamError, "status changed"):
+            self.publish()
+        self.assertEqual(self.mutations(), [])
 
     def test_noop_when_assets_have_no_digest(self):
         self.gh.seed(self.staged, digestless=True)

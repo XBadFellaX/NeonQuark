@@ -17,6 +17,11 @@ Mirrored releases are tagged `plezy-v<version>`:
 
 **https://github.com/XBadFellaX/NeonQuark/releases?q=plezy-v**
 
+Stable versions use tags such as `plezy-v2.26.0`; betas use tags such as
+`plezy-v3.0.0-beta.3` and are marked **Pre-release**. Open the release you want
+and download its APK asset. The repository-wide `releases/latest` link belongs
+to the userscript collection and does not select the latest Plezy build.
+
 | Device | File | ABI |
 | :--- | :--- | :--- |
 | Modern 64-bit phones, tablets and TVs | `plezy-arm64-v8a.apk` | `arm64-v8a` |
@@ -25,8 +30,7 @@ Mirrored releases are tagged `plezy-v<version>`:
 Choose `arm64-v8a` when the device supports it, otherwise `armeabi-v7a`. A
 64-bit processor can still run a 32-bit Android OS or ship only 32-bit
 libraries, so check the device's supported ABIs if the first file fails to
-install. The upstream release does not publish x86 or x86_64 Android builds,
-and Neon Relay mirrors only the two ARM ABIs.
+install. Neon Relay mirrors only the two ARM ABIs.
 
 Each release also contains:
 
@@ -59,7 +63,8 @@ rather than passing.
 `relay.py` (Python 3.12+, standard library only):
 
 1. Reads the upstream GitHub release metadata for an explicit tag or the
-   latest stable release. Drafts, pre-releases, non-numeric tags and missing or
+   latest release in the selected stable or beta channel. Numbered beta tags
+   (`3.0.0-beta.3`) are supported. Drafts, unsupported tags and missing or
    duplicated assets are rejected.
 2. Requires one fully uploaded archive per ABI with a nonzero size and a
    published SHA-256 digest. Missing ARMv7 never degrades into ARM64-only
@@ -77,7 +82,8 @@ rather than passing.
    `plezy-LICENSE.txt` next to the two APKs.
 7. With `--publish`, creates a **draft** release, uploads all five files, reads
    the assets back and compares their hashes, rechecks upstream metadata, then
-   removes the draft flag. The release is never marked `latest`.
+   removes the draft flag. Upstream pre-release status is preserved. The
+   release is never marked `latest`.
 Publication is idempotent. If the destination release already exists and is
 complete with matching assets and provenance, the run is a no-op. An incomplete
 or different published release is an error and is never overwritten, moved or
@@ -97,7 +103,10 @@ Prepare and validate locally (no publication, no write token needed):
 python NeonRelay/relay.py --tag 2.25.0 --output /tmp/neon-relay-out
 ```
 
-Without `--tag`, the latest stable upstream release is used. Publishing is a
+Without `--tag`, the latest stable upstream release is used. Use
+`--channel beta` for the newest published beta in GitHub's release listing
+(the latest 100 entries), or `--tag 3.0.0-beta.3` for a specific beta.
+Beta polling fails visibly if no published beta is found. Publishing is a
 separate, explicit step:
 
 ```sh
@@ -117,13 +126,15 @@ Exit codes: `0` success or no-op, `2` invalid input, `3` upstream metadata or
 asset problem, `4` validation failure, `5` publication failure.
 ## Automation
 
-`.github/workflows/neon-relay.yml` runs hourly at minute 23 and can be started
-manually from the Actions tab. Scheduled runs publish only from `main` in
+`.github/workflows/neon-relay.yml` checks both stable and beta channels hourly
+at minute 23 and can be started manually from the Actions tab. An explicit
+manual tag mirrors only that version. Scheduled runs publish only from `main` in
 `XBadFellaX/NeonQuark`; a manual run defaults to `dry_run: true`, which prepares
 and validates without any write permission. The workflow serializes all runs in
-a single `neon-relay` concurrency group, so two triggers cannot create duplicate
-releases. GitHub may delay scheduled runs, and it disables schedules in public
-repositories after 60 days without repository activity; re-enable the schedule
+a single `neon-relay` concurrency group and publishes the channels one at a
+time, so two triggers cannot create duplicate releases. Failure in one channel
+does not cancel the other. GitHub may delay scheduled runs, and it disables
+schedules in public repositories after 60 days without repository activity; re-enable the schedule
 from the Actions tab if it stops firing.
 
 Failures stay visible as failed runs. A failed upload leaves a draft that the

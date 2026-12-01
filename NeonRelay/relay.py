@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-RELAY_VERSION = "1.0.0"
+RELAY_VERSION = "1.1.0"
 
 UPSTREAM_REPO = "edde746/plezy"
 UPSTREAM_API = "https://api.github.com"
@@ -51,7 +51,7 @@ READ_CHUNK = 1024 * 1024
 
 USER_AGENT = f"NeonRelay/{RELAY_VERSION} (+{UPSTREAM_SITE}/{EXPECTED_DESTINATION_REPO})"
 
-VERSION_PATTERN = re.compile(r"v?(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+VERSION_PATTERN = re.compile(r"v?(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-beta\.(?:0|[1-9][0-9]{0,5}))?")
 SHA256_DIGEST_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
 COMMIT_PATTERN = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 EXIT_OK = 0
@@ -109,7 +109,7 @@ REQUIRED_ASSETS: tuple[str, ...] = tuple(
 
 
 def normalize_version_tag(tag: str) -> str:
-    """Return ``X.Y.Z`` for a stable version tag, rejecting unsafe input."""
+    """Normalize a stable or numbered beta version, rejecting unsafe input."""
     if not isinstance(tag, str):
         raise InputError("release tag must be a string")
     if not tag or len(tag) > 32:
@@ -119,10 +119,10 @@ def normalize_version_tag(tag: str) -> str:
     match = VERSION_PATTERN.fullmatch(tag)
     if match is None:
         raise InputError(
-            f"release tag {tag!r} is not a stable numeric version "
-            "(expected MAJOR.MINOR.PATCH with an optional leading 'v')"
+            f"release tag {tag!r} is not a supported version "
+            "(expected MAJOR.MINOR.PATCH[-beta.N] with an optional leading 'v')"
         )
-    return f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+    return tag.removeprefix("v")
 
 
 def destination_tag(version: str) -> str:
@@ -382,7 +382,7 @@ def parse_release(payload: Any) -> ReleaseInfo:
     try:
         normalize_version_tag(tag)
     except InputError as exc:
-        raise UpstreamError(f"upstream tag {tag!r} is not a stable version") from exc
+        raise UpstreamError(f"upstream tag {tag!r} is not a supported version") from exc
     if not isinstance(draft, bool) or not isinstance(prerelease, bool):
         raise UpstreamError("release metadata is missing draft/prerelease flags")
     raw_assets = payload.get("assets")
@@ -673,6 +673,7 @@ class StagedRelease:
     output_dir: Path
     upstream_tag: str
     upstream_release_id: int
+    prerelease: bool
     source_commit: str
     architectures: tuple[StagedArch, ...]
     license_sha256: str
@@ -708,6 +709,7 @@ def build_provenance(
             "release_id": info.release_id,
             "tag": info.tag,
             "version": version,
+            **({"prerelease": True} if info.prerelease else {}),
             "release_url": (
                 f"{UPSTREAM_SITE}/{UPSTREAM_REPO}/releases/tag/"
                 f"{urllib.parse.quote(info.tag, safe='')}"
@@ -950,7 +952,8 @@ class GhPublisher:
         return releases
 
     def create_draft(
-        self, tag: str, target_commit: str, title: str, notes_path: Path
+        self, tag: str, target_commit: str, title: str, notes_path: Path,
+        *, prerelease: bool = False,
     ) -> None:
         args = [
             "release",
@@ -967,6 +970,8 @@ class GhPublisher:
             "--draft",
             "--latest=false",
         ]
+        if prerelease:
+            args.append("--prerelease")
         code, stdout, stderr = self._run(args)
         if code != 0:
             raise self._failure(args, code, stdout, stderr)
@@ -1049,16 +1054,32 @@ class Relay:
         )
         return parse_release(payload)
 
-    def _latest_release(self) -> ReleaseInfo:
+    def _latest_release(self, channel: str = "stable") -> ReleaseInfo:
+        if channel == "beta":
+            payload = self.http.get_json(
+                f"{UPSTREAM_API}/repos/{UPSTREAM_REPO}/releases?per_page=100",
+                token=self.api_token,
+            )
+            if not isinstance(payload, list):
+                raise UpstreamError("upstream release list is not a JSON array")
+            for item in payload:
+                if (isinstance(item, Mapping) and item.get("draft") is False
+                        and item.get("prerelease") is True
+                        and isinstance(item.get("tag_name"), str)
+                        and "-beta." in item["tag_name"]):
+                    return parse_release(item)
+            raise UpstreamError("no published beta found in the latest 100 upstream releases")
         payload = self.http.get_json(
             f"{UPSTREAM_API}/repos/{UPSTREAM_REPO}/releases/latest",
             token=self.api_token,
         )
         return parse_release(payload)
 
-    def prepare(self, tag: str | None, output_dir: Path | None) -> StagedRelease:
+    def prepare(
+        self, tag: str | None, output_dir: Path | None, *, channel: str = "stable"
+    ) -> StagedRelease:
         if tag is None:
-            info = self._latest_release()
+            info = self._latest_release(channel)
             version = info.version
         else:
             version = normalize_version_tag(tag)
@@ -1066,8 +1087,8 @@ class Relay:
 
         if info.draft:
             raise UpstreamError(f"upstream release {info.tag} is a draft")
-        if info.prerelease:
-            raise UpstreamError(f"upstream release {info.tag} is a pre-release")
+        if "-beta." in info.version and not info.prerelease:
+            raise UpstreamError(f"upstream beta {info.tag} is not marked as a pre-release")
         if info.version != version:
             raise UpstreamError(
                 f"upstream release tag {info.tag!r} does not match requested version {version}"
@@ -1165,6 +1186,7 @@ class Relay:
             output_dir=out,
             upstream_tag=info.tag,
             upstream_release_id=info.release_id,
+            prerelease=info.prerelease,
             source_commit=source_commit,
             architectures=tuple(staged_architectures),
             license_sha256=license_sha,
@@ -1187,9 +1209,9 @@ class Relay:
                 f"upstream release id changed during the run "
                 f"({staged.upstream_release_id} -> {info.release_id})"
             )
-        if info.draft or info.prerelease:
+        if info.draft or info.prerelease != staged.prerelease:
             raise UpstreamError(
-                "upstream release became a draft or pre-release during the run"
+                "upstream draft or pre-release status changed during the run"
             )
         selected = select_assets(info)
         for spec in ARCHITECTURES:
@@ -1236,6 +1258,8 @@ class Relay:
         allow_missing: bool,
     ) -> dict[str, Any]:
         tag = staged.tag
+        if release.get("prerelease") is not staged.prerelease:
+            raise ConflictError(f"release {tag} has a different pre-release status")
         assets: dict[str, Mapping[str, Any]] = {}
         for item in release.get("assets") or []:
             if not isinstance(item, Mapping) or not isinstance(item.get("name"), str):
@@ -1358,7 +1382,8 @@ class Relay:
                 self.log(f"Creating draft release {staged.tag}")
                 try:
                     self.publisher.create_draft(
-                        staged.tag, target_commit, staged.title, notes_path
+                        staged.tag, target_commit, staged.title, notes_path,
+                        prerelease=staged.prerelease,
                     )
                     created = self.publisher.get_release_by_tag(staged.tag)
                     if created is None:
@@ -1466,9 +1491,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--tag",
         default=None,
         help=(
-            "Upstream stable version tag, for example 2.25.0. "
-            "Defaults to the latest stable release."
+            "Upstream tag, for example 2.26.0 or 3.0.0-beta.3. "
+            "Defaults to the latest release in --channel."
         ),
+    )
+    parser.add_argument(
+        "--channel", choices=("stable", "beta"), default="stable",
+        help="Release channel to mirror when --tag is omitted (default: stable).",
     )
     parser.add_argument(
         "--output",
@@ -1547,7 +1576,7 @@ def run(
             output_dir = Path(tempfile.mkdtemp(prefix="neon-relay-stage-"))
             managed_dir = output_dir
 
-        staged = relay.prepare(args.tag, output_dir)
+        staged = relay.prepare(args.tag, output_dir, channel=args.channel)
         result: PublishResult | None = None
         if args.publish:
             result = relay.publish(
