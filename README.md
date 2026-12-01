@@ -15,6 +15,7 @@
 | :--- | :--- | :--- |
 | **Ion Drift** | A lightweight browser navigation helper for my everyday setup. | [Install userscript](https://raw.githubusercontent.com/XBadFellaX/NeonQuark/main/ion-drift.user.js) |
 | **RFD Quiet** | Hides sponsored RedFlagDeals forum posts and ad slots, and aligns dark theme on the homepage with the forums. | [Install userscript](https://github.com/XBadFellaX/NeonQuark/releases/latest/download/rfd-quiet.user.js) |
+| **Sun Life Claims** | Adds a button on the Sun Life health page that saves every new claim statement PDF, retries Sun Life's flaky downloads, and skips statements already saved. | [Install userscript](https://github.com/XBadFellaX/NeonQuark/releases/latest/download/sunlife-claims.user.js) |
 | **Neon Relay** | Verified direct APK downloads for Plezy on ARM64 and ARMv7 Android devices. | [Guide](NeonRelay/README.md) |
 
 ## Add to AdGuard
@@ -23,10 +24,12 @@ For the full **AdGuard for Android** app:
 
 1. Open **Settings → Filtering → Extensions**.
 2. Choose **Add extension → Import from file or URL**.
-3. Paste a script URL ([Ion Drift](https://raw.githubusercontent.com/XBadFellaX/NeonQuark/main/ion-drift.user.js) or [RFD Quiet](https://github.com/XBadFellaX/NeonQuark/releases/latest/download/rfd-quiet.user.js)) and enable it.
+3. Paste a script URL ([Ion Drift](https://raw.githubusercontent.com/XBadFellaX/NeonQuark/main/ion-drift.user.js) , [RFD Quiet](https://github.com/XBadFellaX/NeonQuark/releases/latest/download/rfd-quiet.user.js) or [Sun Life Claims](https://github.com/XBadFellaX/NeonQuark/releases/latest/download/sunlife-claims.user.js)) and enable it.
 4. Keep protection and HTTPS filtering enabled for your browser. Finish AdGuard's certificate setup if prompted.
 
-You can also download the `.user.js` file and import it from your phone's storage. RFD Quiet installs from GitHub Releases (`latest/download/...`) because GitHub's `main` raw shortcut can sit on an old cached copy for a long time. Publish a new release asset when you bump the script version. AdGuard DNS alone cannot run userscripts; AdGuard for iOS does not provide this custom userscript manager.
+You can also download the `.user.js` file and import it from your phone's storage. RFD Quiet and Sun Life Claims install from GitHub Releases (`latest/download/...`) because GitHub's `main` raw shortcut can sit on an old cached copy for a long time. Publish a new release asset when you bump the script version.
+
+On desktop Chrome or Edge, Sun Life Claims asks once for a folder, then skips any statement whose file is already there. Where the browser can't open a folder, such as on Android, it saves to Downloads and remembers in that browser which statements it saved. AdGuard DNS alone cannot run userscripts; AdGuard for iOS does not provide this custom userscript manager.
 
 ## Small by design
 
@@ -43,11 +46,13 @@ With Node.js installed:
 ```sh
 node --check ion-drift.user.js
 node --check rfd-quiet.user.js
+node --check sunlife-claims.user.js
 node --test test-ion-drift.cjs
 node --test test-rfd-quiet.cjs
+node --test test-sunlife-claims.cjs
 ```
 
-The tests cover decoding, domain-extension changes, hostname isolation, late-loading content, stale stored state, destination validation, and cleanup.
+The tests cover decoding, domain-extension changes, hostname isolation, late-loading content, stale stored state, destination validation, cleanup, and, for Sun Life Claims, statement de-duplication, download retries and remembering saved statements.
 
 With Python 3.12 or newer installed, the Neon Relay helper has its own offline suite:
 
