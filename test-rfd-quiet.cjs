@@ -5,7 +5,7 @@ const test = require('node:test');
 
 const source = fs.readFileSync(`${__dirname}/rfd-quiet.user.js`, 'utf8');
 
-function run({ href = 'https://forums.redflagdeals.com/hot-deals-f9/', theme = 'light', cookie = '' } = {}) {
+function run({ href = 'https://forums.redflagdeals.com/hot-deals-f9/', theme = 'light', cookie = '', links = [] } = {}) {
     const root = { getAttribute(name) { return name === 'data-theme' ? theme : null; }, setAttribute(name, value) { if (name === 'data-theme') theme = value; } };
     const head = { appendChild(node) { nodes.push(node); } };
     const nodes = [];
@@ -13,6 +13,7 @@ function run({ href = 'https://forums.redflagdeals.com/hot-deals-f9/', theme = '
         documentElement: root,
         head,
         cookie,
+        querySelectorAll() { return links; },
         getElementById(id) { return nodes.find(node => node.id === id) ?? null; },
         createElement(tag) { return { id: '', textContent: '', tagName: tag.toUpperCase() }; },
     };
@@ -40,6 +41,53 @@ test('metadata targets redflagdeals hosts', () => {
     ]) {
         assert.ok(includes.some(pattern => pattern.test(href)), href);
     }
+});
+
+function anchor(href) {
+    return { href, nodeType: 1, matches(selector) { return selector === 'a[href]'; }, querySelectorAll() { return []; } };
+}
+
+test('opens the reported Merrell redirect directly and preserves destination query encoding', () => {
+    for (const destination of [
+        'https://www.merrell.com/CA/en_CA/home',
+        'https://www.merrell.com/CA/en_CA/home?q=boots%20and%20shoes&discount=40%25#styles',
+    ]) {
+        const link = anchor(`http://go.redirectingat.com/?id=130832X1694315&xs=1&url=${encodeURIComponent(destination)}`);
+        run({ links: [link] });
+        assert.equal(link.href, destination);
+    }
+});
+
+test('unwraps links added later, nested links, and changed hrefs', () => {
+    const destination = 'https://www.merrell.com/CA/en_CA/home';
+    const redirect = `https://go.redirectingat.com?url=${encodeURIComponent(destination)}`;
+    const result = run();
+    const added = anchor(redirect);
+    const nested = anchor(redirect);
+    result.observerCallback([{ type: 'childList', addedNodes: [
+        added, { nodeType: 1, querySelectorAll() { return [nested]; } }, { nodeType: 3 },
+    ] }]);
+    assert.equal(added.href, destination);
+    assert.equal(nested.href, destination);
+    added.href = redirect;
+    result.observerCallback([{ type: 'attributes', attributeName: 'href', target: added }]);
+    assert.equal(added.href, destination);
+    result.observerCallback([{ type: 'attributes', attributeName: 'href', target: added }]);
+    assert.equal(added.href, destination);
+});
+
+test('leaves unrelated links and invalid or unsafe destinations unchanged', () => {
+    const hrefs = [
+        'https://www.merrell.com/CA/en_CA/home',
+        'https://go.redirectingat.com.evil.example/?url=https://www.merrell.com/',
+        'https://other.example/?url=https://www.merrell.com/',
+        'https://go.redirectingat.com/',
+        ...['', 'not a url', '/relative', 'javascript:alert(1)', 'data:text/html,test',
+            'https://user:pass@example.com/'].map(value => `https://go.redirectingat.com/?url=${encodeURIComponent(value)}`),
+    ];
+    const links = hrefs.map(anchor);
+    run({ links });
+    assert.deepEqual(links.map(link => link.href), hrefs);
 });
 
 test('forces dark theme and injects sponsored hiding rules', () => {

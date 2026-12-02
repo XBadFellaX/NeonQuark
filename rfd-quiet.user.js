@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         RFD Quiet
 // @namespace    https://github.com/XBadFellaX/NeonQuark
-// @version      1.0.3
+// @version      1.0.4
 // @homepageURL  https://github.com/XBadFellaX/NeonQuark
 // @downloadURL  https://github.com/XBadFellaX/NeonQuark/releases/latest/download/rfd-quiet.user.js
 // @updateURL    https://github.com/XBadFellaX/NeonQuark/releases/latest/download/rfd-quiet.user.js
-// @description  Hide sponsored RedFlagDeals listings and keep RFD's built-in dark theme.
+// @description  Hide sponsored RedFlagDeals listings, keep the dark theme, and open redirectingat deal links directly.
 // @include      https://redflagdeals.com/*
 // @include      https://*.redflagdeals.com/*
 // @run-at       document-start
@@ -66,16 +66,44 @@
         (document.head || root).appendChild(style);
     }
 
+    function unwrapDealLink(link) {
+        try {
+            const redirect = new URL(link.href);
+            if (!['http:', 'https:'].includes(redirect.protocol) ||
+                redirect.hostname !== 'go.redirectingat.com') return;
+            const destination = new URL(redirect.searchParams.get('url'));
+            if (!['http:', 'https:'].includes(destination.protocol) ||
+                destination.username || destination.password) return;
+            link.href = destination.href;
+        } catch {
+            // Leave missing or malformed destinations unchanged.
+        }
+    }
+
+    function unwrapDealLinks(node) {
+        if (node.nodeType !== 1 && node !== document) return;
+        if (node.matches?.('a[href]')) unwrapDealLink(node);
+        node.querySelectorAll('a[href]').forEach(unwrapDealLink);
+    }
+
+    unwrapDealLinks(document);
     persistDarkMode();
     applyDarkTheme();
     ensureStyle();
 
     new MutationObserver(mutations => {
         for (const mutation of mutations) {
+            if (mutation.type === 'childList') {
+                mutation.addedNodes.forEach(unwrapDealLinks);
+            }
+            if (mutation.type === 'attributes' && mutation.attributeName === 'href' &&
+                mutation.target.matches('a[href]')) {
+                unwrapDealLink(mutation.target);
+            }
             if (mutation.type === 'attributes' && mutation.attributeName === 'data-theme') {
                 applyDarkTheme();
             }
         }
         ensureStyle();
-    }).observe(root, { attributes: true, attributeFilter: ['data-theme'], childList: true, subtree: true });
+    }).observe(root, { attributes: true, attributeFilter: ['data-theme', 'href'], childList: true, subtree: true });
 })();

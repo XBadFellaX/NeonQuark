@@ -14,7 +14,7 @@
 | Script | What it does | Get it |
 | :--- | :--- | :--- |
 | **Ion Drift** | A lightweight browser navigation helper for my everyday setup. | [Install userscript](https://raw.githubusercontent.com/XBadFellaX/NeonQuark/main/ion-drift.user.js) |
-| **RFD Quiet** | Hides sponsored RedFlagDeals forum posts and ad slots, and aligns dark theme on the homepage with the forums. | [Install userscript](https://github.com/XBadFellaX/NeonQuark/releases/latest/download/rfd-quiet.user.js) |
+| **RFD Quiet** | Hides sponsored RedFlagDeals forum posts and ad slots, aligns dark theme on the homepage with the forums, and opens `go.redirectingat.com` deal links directly at their destination. | [Install userscript](https://github.com/XBadFellaX/NeonQuark/releases/latest/download/rfd-quiet.user.js) |
 | **Sun Life Claims** | Adds a button on the Sun Life health page that saves every new claim statement PDF, retries Sun Life's flaky downloads, and skips statements already saved. | [Install userscript](https://github.com/XBadFellaX/NeonQuark/releases/latest/download/sunlife-claims.user.js) |
 | **Neon Relay** | Verified direct APK downloads for Plezy on ARM64 and ARMv7 Android devices. | [Guide](NeonRelay/README.md) |
 
