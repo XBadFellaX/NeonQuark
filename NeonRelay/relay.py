@@ -475,9 +475,10 @@ def select_assets(info: ReleaseInfo) -> dict[str, ReleaseAsset]:
         selected[spec.abi] = asset
     return selected
 
-def resolve_source_commit(http: Any, tag: str) -> str:
+def resolve_source_commit(http: Any, tag: str, *, token: str | None = None) -> str:
     payload = http.get_json(
-        f"{UPSTREAM_API}/repos/{UPSTREAM_REPO}/git/ref/tags/{urllib.parse.quote(tag, safe='')}"
+        f"{UPSTREAM_API}/repos/{UPSTREAM_REPO}/git/ref/tags/{urllib.parse.quote(tag, safe='')}",
+        token=token,
     )
     if not isinstance(payload, Mapping):
         raise UpstreamError("tag reference metadata is not a JSON object")
@@ -493,7 +494,9 @@ def resolve_source_commit(http: Any, tag: str) -> str:
             return sha
         if kind != "tag":
             raise UpstreamError(f"tag {tag!r} points at an unsupported object type {kind!r}")
-        nested = http.get_json(f"{UPSTREAM_API}/repos/{UPSTREAM_REPO}/git/tags/{sha}")
+        nested = http.get_json(
+            f"{UPSTREAM_API}/repos/{UPSTREAM_REPO}/git/tags/{sha}", token=token
+        )
         if not isinstance(nested, Mapping):
             raise UpstreamError("annotated tag metadata is not a JSON object")
         target = nested.get("object")
@@ -1095,7 +1098,7 @@ class Relay:
             )
 
         self.log(f"Upstream {UPSTREAM_REPO} release {info.tag} (id {info.release_id})")
-        source_commit = resolve_source_commit(self.http, info.tag)
+        source_commit = resolve_source_commit(self.http, info.tag, token=self.api_token)
         self.log(f"Source commit {source_commit}")
 
         selected = select_assets(info)
@@ -1228,7 +1231,7 @@ class Relay:
                     f"upstream asset {current.name} changed during the run; "
                     "refusing to publish"
                 )
-        commit = resolve_source_commit(self.http, staged.upstream_tag)
+        commit = resolve_source_commit(self.http, staged.upstream_tag, token=self.api_token)
         if commit != staged.source_commit:
             raise UpstreamError(
                 f"upstream source commit changed during the run "

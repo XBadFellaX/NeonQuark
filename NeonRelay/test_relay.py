@@ -10,6 +10,7 @@ import email.message
 import hashlib
 import io
 import json
+import os
 import tarfile
 import tempfile
 import unittest
@@ -1104,6 +1105,39 @@ class TestPublish(unittest.TestCase):
         self.assertEqual(self.gh._option(create, "--target"), TARGET_COMMIT)
         self.assertNotIn("--clobber", self.mutations()[1])
         self.assertIn("--draft=false", self.mutations()[2])
+
+    def test_scheduled_run_authenticates_upstream_tag_lookups(self):
+        api = f"{relay.UPSTREAM_API}/repos/{relay.UPSTREAM_REPO}"
+        opener = self.env["opener"]
+        opener.add(f"{api}/releases/latest", json.dumps(self.env["payload"]).encode())
+        annotated_sha = "e" * 40
+
+        def require_token(target):
+            def respond(request):
+                if request.get_header("Authorization") != "Bearer test-token":
+                    raise http_error(request.full_url, 403, {"X-RateLimit-Remaining": "0"})
+                return FakeResponse(json.dumps({"object": target}).encode())
+
+            return respond
+
+        opener.add(
+            f"{api}/git/ref/tags/{VERSION}",
+            require_token({"sha": annotated_sha, "type": "tag"}),
+        )
+        opener.add(
+            f"{api}/git/tags/{annotated_sha}",
+            require_token({"sha": SOURCE_COMMIT, "type": "commit"}),
+        )
+        publisher = relay.GhPublisher(relay.EXPECTED_DESTINATION_REPO, runner=self.gh)
+        args = relay.build_parser().parse_args([
+            "--channel", "stable", "--output", str(self.root / "scheduled"),
+            "--publish", "--repo", relay.EXPECTED_DESTINATION_REPO,
+            "--target-commit", TARGET_COMMIT,
+        ])
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}):
+            self.assertEqual(relay.run(args, http=self.env["http"], publisher=publisher), 0)
+        self.assertFalse(self.gh.releases[0]["draft"])
+
     def test_noop_when_published_release_matches(self):
         self.gh.seed(self.staged)
         result = self.publish()
