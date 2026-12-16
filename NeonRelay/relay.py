@@ -27,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -95,17 +95,12 @@ class ConflictError(PublishError):
 class ArchSpec:
     abi: str
     upstream_asset: str
-    output_asset: str
 
 
 ARCHITECTURES: tuple[ArchSpec, ...] = (
-    ArchSpec("arm64-v8a", "plezy-android-arm64-v8a.tar.gz", "plezy-arm64-v8a.apk"),
-    ArchSpec("armeabi-v7a", "plezy-android-armeabi-v7a.tar.gz", "plezy-armeabi-v7a.apk"),
+    ArchSpec("arm64-v8a", "plezy-android-arm64-v8a.tar.gz"),
+    ArchSpec("armeabi-v7a", "plezy-android-armeabi-v7a.tar.gz"),
 )
-
-REQUIRED_ASSETS: tuple[str, ...] = tuple(
-    spec.output_asset for spec in ARCHITECTURES
-) + ("SHA256SUMS", "provenance.json", "plezy-LICENSE.txt")
 
 
 def normalize_version_tag(tag: str) -> str:
@@ -1117,7 +1112,8 @@ class Relay:
                     expected_sha256=asset.sha256,
                     what=asset.name,
                 )
-                apk_path = out / spec.output_asset
+                output_asset = f"{destination_tag(version)}-{spec.abi}.apk"
+                apk_path = out / output_asset
                 member_name, apk_size, apk_sha = extract_single_apk(archive_path, apk_path)
                 apk_info = validate_apk(apk_path, spec.abi)
                 archive_path.unlink(missing_ok=True)
@@ -1126,7 +1122,7 @@ class Relay:
                     StagedArch(
                         abi=spec.abi,
                         upstream_asset=asset,
-                        output_asset=spec.output_asset,
+                        output_asset=output_asset,
                         archive_size=archive_size,
                         archive_sha256=archive_sha,
                         apk_size=apk_size,
@@ -1136,7 +1132,7 @@ class Relay:
                     )
                 )
                 self.log(
-                    f"Validated {spec.abi}: {spec.output_asset} "
+                    f"Validated {spec.abi}: {output_asset} "
                     f"({apk_size} bytes, sha256 {apk_sha})"
                 )
         license_url = f"{UPSTREAM_RAW}/{UPSTREAM_REPO}/{source_commit}/LICENSE"
@@ -1259,6 +1255,7 @@ class Relay:
         staged: StagedRelease,
         *,
         allow_missing: bool,
+        allow_legacy_names: bool = False,
     ) -> dict[str, Any]:
         tag = staged.tag
         if release.get("prerelease") is not staged.prerelease:
@@ -1272,19 +1269,40 @@ class Relay:
                 raise ConflictError(f"release {tag} lists the asset {name} twice")
             assets[name] = item
 
-        unexpected = sorted(set(assets) - set(REQUIRED_ASSETS))
+        expected_names = {name: name for name in staged.files}
+        expected_provenance = staged.provenance
+        expected_sums = staged.sha256sums_bytes
+        if allow_legacy_names:
+            legacy_names = {
+                arch.output_asset: f"plezy-{arch.abi}.apk" for arch in staged.architectures
+            }
+            if any(name in assets for name in legacy_names.values()):
+                expected_names = {legacy_names.get(name, name): name for name in staged.files}
+                expected_provenance = {
+                    **staged.provenance,
+                    "architectures": [
+                        {**arch, "output_asset": legacy_names[arch["output_asset"]]}
+                        for arch in staged.provenance["architectures"]
+                    ],
+                }
+                expected_sums = build_sha256sums([
+                    replace(arch, output_asset=legacy_names[arch.output_asset])
+                    for arch in staged.architectures
+                ])
+
+        unexpected = sorted(set(assets) - set(expected_names))
         if unexpected:
             raise ConflictError(
                 f"release {tag} has unexpected assets: {', '.join(unexpected)}; "
                 "operator review required"
             )
-        missing = [name for name in REQUIRED_ASSETS if name not in assets]
+        missing = [name for name in expected_names if name not in assets]
         if missing and not allow_missing:
             raise ConflictError(
                 f"release {tag} is incomplete: missing {', '.join(missing)}; "
                 "operator review required"
             )
-        for name in REQUIRED_ASSETS:
+        for name, staged_name in expected_names.items():
             if name not in assets:
                 continue
             asset = assets[name]
@@ -1293,7 +1311,7 @@ class Relay:
                 if (
                     not isinstance(size, int)
                     or isinstance(size, bool)
-                    or size != staged.file_sizes[name]
+                    or size != staged.file_sizes[staged_name]
                 ):
                     raise ConflictError(
                         f"release {tag} asset {name} has an unexpected size; "
@@ -1301,7 +1319,7 @@ class Relay:
                     )
             if name == "provenance.json":
                 data = self.publisher.download_asset(tag, name, MAX_TEXT_ASSET_BYTES)
-                if not provenance_equivalent(data, staged.provenance):
+                if not provenance_equivalent(data, expected_provenance):
                     raise ConflictError(
                         f"release {tag} provenance does not match this candidate; "
                         "operator review required"
@@ -1309,14 +1327,14 @@ class Relay:
                 continue
             if name == "SHA256SUMS":
                 data = self.publisher.download_asset(tag, name, MAX_TEXT_ASSET_BYTES)
-                if data != staged.sha256sums_bytes:
+                if data != expected_sums:
                     raise ConflictError(
                         f"release {tag} SHA256SUMS does not match this candidate; "
                         "operator review required"
                     )
                 continue
             digest = asset.get("digest")
-            expected = f"sha256:{staged.file_sha256[name]}"
+            expected = f"sha256:{staged.file_sha256[staged_name]}"
             if isinstance(digest, str) and digest:
                 if digest.lower() != expected:
                     raise ConflictError(
@@ -1325,7 +1343,7 @@ class Relay:
                     )
             else:
                 data = self.publisher.download_asset(tag, name, MAX_APK_BYTES)
-                if hashlib.sha256(data).hexdigest() != staged.file_sha256[name]:
+                if hashlib.sha256(data).hexdigest() != staged.file_sha256[staged_name]:
                     raise ConflictError(
                         f"release {tag} asset {name} has a different SHA-256; "
                         "refusing to overwrite it"
@@ -1363,7 +1381,7 @@ class Relay:
 
         existing = self._lookup_destination(staged.tag)
         if existing is not None and existing.get("draft") is not True:
-            self._check_release(existing, staged, allow_missing=False)
+            self._check_release(existing, staged, allow_missing=False, allow_legacy_names=True)
             self.log(f"No-op: {staged.tag} is already published with matching assets")
             return PublishResult(
                 outcome="noop",
@@ -1407,17 +1425,12 @@ class Relay:
 
             if existing is not None:
                 self._check_draft_target(existing, target_commit)
-                self._check_release(existing, staged, allow_missing=True)
-                present = {
-                    item.get("name") for item in existing.get("assets") or []
-                }
+                present = self._check_release(existing, staged, allow_missing=True)
                 missing_paths = [
-                    staged.files[name]
-                    for name in REQUIRED_ASSETS
-                    if name not in present
+                    path for name, path in staged.files.items() if name not in present
                 ]
             else:
-                missing_paths = [staged.files[name] for name in REQUIRED_ASSETS]
+                missing_paths = list(staged.files.values())
             if missing_paths:
                 self.log(
                     f"Uploading {len(missing_paths)} asset(s) to draft {staged.tag}"
@@ -1458,10 +1471,11 @@ def render_summary(staged: StagedRelease, result: PublishResult | None) -> str:
         f"{urllib.parse.quote(staged.upstream_tag, safe='')})"
         f" (release {staged.upstream_release_id}, commit `{staged.source_commit}`)",
         f"- Destination tag: `{staged.tag}`",
+        "- Staged APKs:",
     ]
     for arch in staged.architectures:
         lines.append(
-            f"- `{arch.output_asset}` ({arch.abi}): {arch.apk_size} bytes, "
+            f"  - `{arch.output_asset}` ({arch.abi}): {arch.apk_size} bytes, "
             f"sha256 `{arch.apk_sha256}`"
         )
     if result is None:

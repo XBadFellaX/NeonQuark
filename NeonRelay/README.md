@@ -19,13 +19,16 @@ Mirrored releases are tagged `plezy-v<version>`:
 
 Stable versions use tags such as `plezy-v2.26.0`; betas use tags such as
 `plezy-v3.0.0-beta.3` and are marked **Pre-release**. Open the release you want
-and download its APK asset. The repository-wide `releases/latest` link belongs
-to the userscript collection and does not select the latest Plezy build.
+and download its APK asset. New mirrors include the full version and ABI in
+the filename, such as `plezy-v3.0.0-beta.3-arm64-v8a.apk`. Older mirrors use
+filenames with just the ABI, such as `plezy-arm64-v8a.apk`. The repository-wide
+`releases/latest` link belongs to the userscript collection and does not select
+the latest Plezy build.
 
 | Device | File | ABI |
 | :--- | :--- | :--- |
-| Modern 64-bit phones, tablets and TVs | `plezy-arm64-v8a.apk` | `arm64-v8a` |
-| Older 32-bit devices and some TVs | `plezy-armeabi-v7a.apk` | `armeabi-v7a` |
+| Modern 64-bit phones, tablets and TVs | `plezy-v<version>-arm64-v8a.apk` | `arm64-v8a` |
+| Older 32-bit devices and some TVs | `plezy-v<version>-armeabi-v7a.apk` | `armeabi-v7a` |
 
 Choose `arm64-v8a` when the device supports it, otherwise `armeabi-v7a`. A
 64-bit processor can still run a 32-bit Android OS or ship only 32-bit
@@ -43,7 +46,6 @@ Each release also contains:
 ## Verify a download
 
 ```sh
-sha256sum plezy-arm64-v8a.apk plezy-armeabi-v7a.apk
 sha256sum -c SHA256SUMS
 ```
 
@@ -51,7 +53,7 @@ Compare the result with the values printed in the release notes or in
 `provenance.json`. Signature verification is a separate check:
 
 ```sh
-apksigner verify --verbose --print-certs plezy-arm64-v8a.apk
+apksigner verify --verbose --print-certs plezy-v2.26.0-arm64-v8a.apk
 ```
 
 The relay does not run `apksigner`; it preserves the original bytes, so the

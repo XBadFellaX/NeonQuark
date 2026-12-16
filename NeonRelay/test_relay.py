@@ -22,6 +22,9 @@ from unittest import mock
 import relay
 
 VERSION = "2.25.0"
+APK64 = "plezy-v2.25.0-arm64-v8a.apk"
+APK32 = "plezy-v2.25.0-armeabi-v7a.apk"
+RELEASE_FILES = {APK64, APK32, "SHA256SUMS", "provenance.json", "plezy-LICENSE.txt"}
 SOURCE_COMMIT = "c30493435ca98e7f521b89ecd8d096484d237c57"
 TARGET_COMMIT = "a" * 40
 LICENSE_TEXT = b"GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n"
@@ -715,16 +718,16 @@ class TestPrepare(unittest.TestCase):
         self.assertEqual(staged.source_commit, SOURCE_COMMIT)
         self.assertEqual(
             sorted(path.name for path in staged.output_dir.iterdir()),
-            sorted(relay.REQUIRED_ASSETS),
+            sorted(RELEASE_FILES),
         )
 
-        apk64 = staged.files["plezy-arm64-v8a.apk"].read_bytes()
-        apk32 = staged.files["plezy-armeabi-v7a.apk"].read_bytes()
+        apk64 = staged.files[APK64].read_bytes()
+        apk32 = staged.files[APK32].read_bytes()
         self.assertEqual(apk64, env["apk64"])
         self.assertEqual(apk32, env["apk32"])
         expected_sums = (
-            f"{hashlib.sha256(env['apk64']).hexdigest()}  plezy-arm64-v8a.apk\n"
-            f"{hashlib.sha256(env['apk32']).hexdigest()}  plezy-armeabi-v7a.apk\n"
+            f"{hashlib.sha256(env['apk64']).hexdigest()}  {APK64}\n"
+            f"{hashlib.sha256(env['apk32']).hexdigest()}  {APK32}\n"
         )
         self.assertEqual(
             staged.files["SHA256SUMS"].read_text(encoding="utf-8"), expected_sums
@@ -732,7 +735,7 @@ class TestPrepare(unittest.TestCase):
         self.assertEqual(
             staged.files["plezy-LICENSE.txt"].read_bytes(), LICENSE_TEXT
         )
-        self.assertIn("plezy-arm64-v8a.apk", staged.notes)
+        self.assertIn(f"/releases/download/plezy-v2.25.0/{APK64}", staged.notes)
         self.assertIn("edde746/plezy", staged.notes)
         provenance = json.loads(
             staged.files["provenance.json"].read_text(encoding="utf-8")
@@ -744,6 +747,8 @@ class TestPrepare(unittest.TestCase):
         self.assertEqual(provenance["destination"]["tag"], "plezy-v2.25.0")
         arch = {item["abi"]: item for item in provenance["architectures"]}
         self.assertEqual(set(arch), {"arm64-v8a", "armeabi-v7a"})
+        self.assertEqual(arch["arm64-v8a"]["output_asset"], APK64)
+        self.assertEqual(arch["armeabi-v7a"]["output_asset"], APK32)
         self.assertEqual(arch["arm64-v8a"]["apk"]["archive_member"], "plezy.apk")
         self.assertEqual(
             arch["arm64-v8a"]["apk"]["sha256"],
@@ -956,7 +961,7 @@ class FakeGh:
             ),
             "assets": [],
         }
-        for name in relay.REQUIRED_ASSETS:
+        for name in staged.files:
             if name in omit:
                 continue
             data = staged.files[name].read_bytes()
@@ -1092,7 +1097,7 @@ class TestPublish(unittest.TestCase):
         self.assertEqual(release["target_commitish"], TARGET_COMMIT)
         self.assertEqual(
             sorted(asset["name"] for asset in release["assets"]),
-            sorted(relay.REQUIRED_ASSETS),
+            sorted(RELEASE_FILES),
         )
         self.assertIn("Neon Relay", release["notes"])
         self.assertIn("2.25.0", release["notes"])
@@ -1145,6 +1150,27 @@ class TestPublish(unittest.TestCase):
         self.assertEqual(self.mutations(), [])
         self.assertEqual(len(self.gh.releases), 1)
 
+    def test_noop_preserves_published_release_with_legacy_apk_names(self):
+        release = self.gh.seed(self.staged, omit=RELEASE_FILES - {"plezy-LICENSE.txt"})
+        provenance = json.loads(self.staged.provenance_bytes)
+        sums = []
+        for arch in provenance["architectures"]:
+            data = self.staged.files[arch["output_asset"]].read_bytes()
+            name = f"plezy-{arch['abi']}.apk"
+            arch["output_asset"] = name
+            self.gh._add_asset(release, name, data)
+            sums.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+        self.gh._add_asset(release, "provenance.json", json.dumps(provenance).encode())
+        self.gh._add_asset(release, "SHA256SUMS", "".join(sums).encode())
+
+        self.assertEqual(self.publish().outcome, "noop")
+        self.assertEqual(self.mutations(), [])
+
+        release["assets"][1]["digest"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(relay.ConflictError, "different SHA-256"):
+            self.publish()
+        self.assertEqual(self.mutations(), [])
+
     def test_beta_publishes_as_prerelease_and_reruns_as_noop(self):
         self.env = build_env(version="3.0.0-beta.3", prerelease=True)
         self.staged = make_relay(self.env["http"]).prepare(
@@ -1153,6 +1179,13 @@ class TestPublish(unittest.TestCase):
         result = self.publish()
         self.assertEqual(result.outcome, "published")
         self.assertTrue(self.gh.releases[0]["prerelease"])
+        self.assertEqual(
+            {
+                asset["name"] for asset in self.gh.releases[0]["assets"]
+                if asset["name"].endswith(".apk")
+            },
+            {"plezy-v3.0.0-beta.3-arm64-v8a.apk", "plezy-v3.0.0-beta.3-armeabi-v7a.apk"},
+        )
         self.assertIn("--prerelease", self.mutations()[0])
         self.assertEqual(self.publish().outcome, "noop")
 
@@ -1196,9 +1229,7 @@ class TestPublish(unittest.TestCase):
         self.gh.seed(
             self.staged,
             corrupt={
-                "plezy-arm64-v8a.apk": flip_last_byte(
-                    self.staged.files["plezy-arm64-v8a.apk"].read_bytes()
-                )
+                APK64: flip_last_byte(self.staged.files[APK64].read_bytes())
             },
         )
         with self.assertRaises(relay.ConflictError):
@@ -1220,7 +1251,7 @@ class TestPublish(unittest.TestCase):
         self.gh.seed(
             self.staged,
             draft=True,
-            omit=("SHA256SUMS", "plezy-LICENSE.txt"),
+            omit=(APK32, "SHA256SUMS", "plezy-LICENSE.txt"),
         )
         result = self.publish()
         self.assertEqual(result.outcome, "published")
@@ -1232,7 +1263,7 @@ class TestPublish(unittest.TestCase):
         ]
         self.assertEqual(len(uploads), 1)
         uploaded = {Path(raw).name for raw in uploads[0][uploads[0].index("--repo") + 2:]}
-        self.assertEqual(uploaded, {"SHA256SUMS", "plezy-LICENSE.txt"})
+        self.assertEqual(uploaded, {APK32, "SHA256SUMS", "plezy-LICENSE.txt"})
 
     def test_refuses_draft_with_different_target_commit(self):
         self.gh.seed(self.staged, draft=True, target="c" * 40)
@@ -1251,10 +1282,8 @@ class TestPublish(unittest.TestCase):
             self.publish()
         self.assertEqual(self.mutations(), [])
     def test_readback_failure_keeps_release_as_draft(self):
-        broken = flip_last_byte(
-            self.staged.files["plezy-armeabi-v7a.apk"].read_bytes()
-        )
-        self.gh.corrupt_uploads = {"plezy-armeabi-v7a.apk": broken}
+        broken = flip_last_byte(self.staged.files[APK32].read_bytes())
+        self.gh.corrupt_uploads = {APK32: broken}
         with self.assertRaises(relay.PublishError):
             self.publish()
         self.assertTrue(self.gh.releases[0]["draft"])
@@ -1309,7 +1338,7 @@ class TestCli(unittest.TestCase):
         ):
             code = relay.run(args, http=env["http"], publisher=gh)
         self.assertEqual(code, 0)
-        self.assertTrue((self.root / "out" / "plezy-arm64-v8a.apk").is_file())
+        self.assertTrue((self.root / "out" / APK64).is_file())
         self.assertEqual(gh.commands, [])
 
     def test_requires_output_without_publish(self):
